@@ -142,18 +142,25 @@ document.addEventListener('DOMContentLoaded', () => {
         const data = await res.json();
         if (res.ok && data.success) {
           sessionStorage.setItem('tb_admin_token', data.token);
+          if (data.user) {
+            sessionStorage.setItem('tb_admin_user', JSON.stringify(data.user));
+          }
           authToken = data.token;
           unlockPortal();
+          if (window.showToast) {
+            showToast(`Welcome, ${data.user?.name || data.user?.email || 'Admin'}!`);
+          }
         } else {
           showLoginError(data.message || 'Invalid credentials');
         }
       } catch (err) {
         if (email === 'admin@tablebite.com' && password === 'admin123') {
           sessionStorage.setItem('tb_admin_token', 'local_token');
+          sessionStorage.setItem('tb_admin_user', JSON.stringify({ email: 'admin@tablebite.com', name: 'Demo Admin' }));
           authToken = 'local_token';
           unlockPortal();
         } else {
-          showLoginError('Invalid credentials');
+          showLoginError('Connection error during login');
         }
       }
     });
@@ -166,6 +173,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function unlockPortal() {
     loginOverlay.classList.add('hidden');
+    try {
+      const storedUser = JSON.parse(sessionStorage.getItem('tb_admin_user') || '{}');
+      const userEmailLabel = document.getElementById('adminUserEmailLabel');
+      if (userEmailLabel && storedUser.email) {
+        userEmailLabel.textContent = storedUser.email;
+      }
+    } catch (_) {}
     startKdsPolling();
     loadKdsOrders();
     loadMenuCms();
@@ -930,6 +944,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const settingPayuMode = document.getElementById('settingPayuMode');
   const settingPayuKey = document.getElementById('settingPayuKey');
   const settingPayuSalt = document.getElementById('settingPayuSalt');
+  const settingSupabaseUrl = document.getElementById('settingSupabaseUrl');
+  const settingSupabaseAnonKey = document.getElementById('settingSupabaseAnonKey');
   const settingTaxPercent = document.getElementById('settingTaxPercent');
   const settingCurrency = document.getElementById('settingCurrency');
   const settingContactPhone = document.getElementById('settingContactPhone');
@@ -993,6 +1009,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (settingPayuMode) settingPayuMode.value = s.payu_mode || 'test';
       if (settingPayuKey) settingPayuKey.value = s.payu_merchant_key || '';
       if (settingPayuSalt) settingPayuSalt.value = s.payu_merchant_salt || '';
+      if (settingSupabaseUrl) settingSupabaseUrl.value = s.supabase_url || 'https://zkvlkxmyeyfyjmjulqj.supabase.co';
+      if (settingSupabaseAnonKey) settingSupabaseAnonKey.value = s.supabase_anon_key || '';
       if (settingTaxPercent) settingTaxPercent.value = s.tax_percent || '5';
       if (settingCurrency) settingCurrency.value = s.currency_symbol || '₹';
       if (settingContactPhone) settingContactPhone.value = s.contact_phone || '';
@@ -1029,6 +1047,8 @@ document.addEventListener('DOMContentLoaded', () => {
         payu_mode: settingPayuMode ? settingPayuMode.value : 'test',
         payu_merchant_key: settingPayuKey ? settingPayuKey.value.trim() : '',
         payu_merchant_salt: settingPayuSalt ? settingPayuSalt.value.trim() : '',
+        supabase_url: settingSupabaseUrl ? settingSupabaseUrl.value.trim() : '',
+        supabase_anon_key: settingSupabaseAnonKey ? settingSupabaseAnonKey.value.trim() : '',
         tax_percent: settingTaxPercent ? settingTaxPercent.value : '5',
         currency_symbol: settingCurrency ? settingCurrency.value.trim() : '₹',
         contact_phone: settingContactPhone ? settingContactPhone.value.trim() : '',

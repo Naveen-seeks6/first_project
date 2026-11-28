@@ -13,6 +13,27 @@ const QRCode = require('./qr-generator.js');
 // Ensure database is initialized
 initDatabase();
 
+// Load local .env configuration if present (Supabase, PayU, Port)
+const envFilePath = path.join(__dirname, '.env');
+if (fs.existsSync(envFilePath)) {
+  try {
+    const envFileContent = fs.readFileSync(envFilePath, 'utf8');
+    envFileContent.split('\n').forEach(line => {
+      const trimmed = line.trim();
+      if (trimmed && !trimmed.startsWith('#') && trimmed.includes('=')) {
+        const splitIdx = trimmed.indexOf('=');
+        const envKey = trimmed.slice(0, splitIdx).trim();
+        const envVal = trimmed.slice(splitIdx + 1).trim().replace(/^["']|["']$/g, '');
+        if (envKey && !process.env[envKey]) {
+          process.env[envKey] = envVal;
+        }
+      }
+    });
+  } catch (e) {
+    console.warn('[Env] Could not load .env file:', e.message);
+  }
+}
+
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = __dirname;
 
@@ -589,32 +610,116 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // --- POST /api/auth/login ---
+    // --- POST /api/auth/login (Supabase Auth + Staff PIN) ---
     if (pathname === '/api/auth/login' && method === 'POST') {
       const body = await parseJsonBody(req);
       const { username, password, pin } = body;
 
-      // Allow login via email/password or quick PIN
-      const isPinMatch = pin === '1234';
-      const isCredsMatch = (username === 'admin' || username === 'admin@tablebite.com') && (password === 'admin123' || password === 'admin');
-
-      if (isPinMatch || isCredsMatch) {
+      // 1. Staff Quick PIN (1234)
+      if (pin === '1234') {
         return sendJson(res, 200, {
           success: true,
-          token: `tb_admin_${Date.now()}_auth_token`,
+          token: `tb_admin_${Date.now()}_pin_token`,
+          provider: 'pin',
           user: {
-            name: 'Vikram Mehta',
-            email: 'admin@tablebite.com',
-            role: 'owner',
-            restaurant: 'TableBite Bistro'
+            name: 'Kitchen Staff',
+            email: 'staff@coffeepalace.com',
+            role: 'staff'
           }
         });
-      } else {
+      }
+
+      // 2. Supabase Auth with Email & Password
+      if (username && password) {
+        // Retrieve Supabase URL & Key from process.env or settings table
+        let supaUrl = process.env.SUPABASE_URL;
+        let supaKey = process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+        if (!supaUrl) {
+          try {
+            const row = db.prepare("SELECT value FROM settings WHERE key = 'supabase_url'").get();
+            if (row && row.value) supaUrl = row.value;
+          } catch (_) {}
+        }
+        if (!supaKey) {
+          try {
+            const row = db.prepare("SELECT value FROM settings WHERE key = 'supabase_anon_key'").get();
+            if (row && row.value) supaKey = row.value;
+          } catch (_) {}
+        }
+
+        // Fallback default project url from user setup
+        supaUrl = supaUrl || 'https://zkvlkxmyeyfyjmjulqj.supabase.co';
+
+        if (supaKey) {
+          try {
+            const authEndpoint = `${supaUrl.replace(/\/$/, '')}/auth/v1/token?grant_type=password`;
+            const supaRes = await fetch(authEndpoint, {
+              method: 'POST',
+              headers: {
+                'apikey': supaKey,
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({
+                email: username.trim(),
+                password: password
+              })
+            });
+
+            const supaData = await supaRes.json();
+
+            if (supaRes.ok && supaData.access_token) {
+              const u = supaData.user || {};
+              return sendJson(res, 200, {
+                success: true,
+                token: supaData.access_token,
+                provider: 'supabase',
+                user: {
+                  id: u.id,
+                  email: u.email,
+                  name: u.user_metadata?.full_name || u.email?.split('@')[0] || 'Admin',
+                  role: 'owner'
+                }
+              });
+            } else {
+              const errMsg = supaData.error_description || supaData.msg || supaData.message || 'Invalid email or password';
+              return sendJson(res, 401, {
+                success: false,
+                message: `Supabase Auth: ${errMsg}`
+              });
+            }
+          } catch (supaErr) {
+            console.error('[Supabase Auth Request Error]', supaErr.message);
+          }
+        }
+
+        // 3. Fallback for Local Demo Credentials
+        const isCredsMatch = (username === 'admin' || username === 'admin@tablebite.com') && (password === 'admin123' || password === 'admin');
+        if (isCredsMatch) {
+          return sendJson(res, 200, {
+            success: true,
+            token: `tb_admin_${Date.now()}_local_token`,
+            provider: 'local',
+            user: {
+              name: 'Demo Admin',
+              email: username,
+              role: 'owner'
+            }
+          });
+        }
+
         return sendJson(res, 401, {
           success: false,
-          message: 'Invalid credentials. Use admin@tablebite.com / admin123 or PIN 1234'
+          message: supaKey
+            ? 'Invalid email or password.'
+            : 'Supabase Anon Key is not configured. Please add SUPABASE_ANON_KEY to .env or Shop Settings.'
         });
       }
+
+      return sendJson(res, 400, {
+        success: false,
+        message: 'Email and password or PIN required'
+      });
     }
 
     // --- GET /api/admin/analytics ---

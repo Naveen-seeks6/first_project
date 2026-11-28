@@ -40,12 +40,31 @@
 
       <!-- Quick PIN Pad or Email Login Toggle -->
       <div class="login-tabs">
-        <button type="button" class="login-tab-btn active" id="tabPinBtn">Quick PIN</button>
-        <button type="button" class="login-tab-btn" id="tabEmailBtn">Email &amp; Password</button>
+        <button type="button" class="login-tab-btn active" id="tabEmailBtn">Email &amp; Password</button>
+        <button type="button" class="login-tab-btn" id="tabPinBtn">Quick PIN</button>
       </div>
 
-      <!-- Form 1: Quick 4-digit PIN -->
-      <form id="pinLoginForm" class="login-form">
+      <!-- Form 1: Email & Password (Supabase Auth) -->
+      <form id="emailLoginForm" class="login-form">
+        <div class="form-group">
+          <label for="adminEmail" class="form-label">Supabase Admin Email</label>
+          <input type="email" id="adminEmail" class="form-control" placeholder="nk399876@gmail.com" required>
+        </div>
+        <div class="form-group">
+          <label for="adminPassword" class="form-label">Password</label>
+          <input type="password" id="adminPassword" class="form-control" placeholder="Enter your Supabase password" required>
+        </div>
+        <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 0.85rem; font-size: 0.75rem; color: #10b981;">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+          <span>Secured with Supabase Auth</span>
+        </div>
+        <button type="submit" class="admin-primary-btn" id="emailLoginSubmitBtn">
+          <span>Sign In with Supabase</span>
+        </button>
+      </form>
+
+      <!-- Form 2: Quick 4-digit PIN (Tablet Fallback) -->
+      <form id="pinLoginForm" class="login-form hidden">
         <div class="pin-display">
           <span class="pin-dot" id="dot1"></span>
           <span class="pin-dot" id="dot2"></span>
@@ -53,7 +72,7 @@
           <span class="pin-dot" id="dot4"></span>
         </div>
         <input type="password" id="pinInput" class="pin-hidden-input" maxlength="4" autofocus autocomplete="off">
-        <p class="login-hint">Default Master PIN: <strong>1234</strong></p>
+        <p class="login-hint">Kitchen Tablet PIN: <strong>1234</strong></p>
 
         <!-- Touch Keypad for Kitchen Tablets -->
         <div class="keypad-grid">
@@ -72,24 +91,9 @@
         </div>
       </form>
 
-      <!-- Form 2: Email & Password -->
-      <form id="emailLoginForm" class="login-form hidden">
-        <div class="form-group">
-          <label for="adminEmail" class="form-label">Work Email</label>
-          <input type="email" id="adminEmail" class="form-control" value="admin@tablebite.com" required>
-        </div>
-        <div class="form-group">
-          <label for="adminPassword" class="form-label">Password</label>
-          <input type="password" id="adminPassword" class="form-control" value="admin123" required>
-        </div>
-        <button type="submit" class="admin-primary-btn" id="emailLoginSubmitBtn">
-          <span>Sign In to Admin</span>
-        </button>
-      </form>
-
       <div class="quick-demo-wrapper" style="margin-top: 1rem; border-top: 1px dashed var(--admin-border); padding-top: 0.85rem; width: 100%;">
         <button type="button" class="quick-demo-btn" id="quickDemoLoginBtn" style="width: 100%; height: 42px; border-radius: 8px; background: rgba(234, 88, 12, 0.15); border: 1.5px solid var(--primary); color: var(--primary); font-weight: 700; font-size: 0.85rem; cursor: pointer; transition: all 0.2s ease;">
-          ⚡ 1-Tap Quick Unlock (Demo PIN: 1234)
+          ⚡ 1-Tap Quick Unlock (Kitchen PIN: 1234)
         </button>
       </div>
 
@@ -152,6 +156,12 @@
         <a href="/" target="_blank" class="preview-link-btn" title="Open diner QR menu">
           <span>Diner View &nearr;</span>
         </a>
+
+        <!-- Authenticated User Pill -->
+        <div class="user-profile-badge" id="adminUserPill" style="display: flex; align-items: center; gap: 6px; padding: 4px 12px; background: rgba(255,255,255,0.06); border: 1px solid var(--admin-border); border-radius: 20px; font-size: 0.78rem; color: #cbd5e1;">
+          <span style="width: 8px; height: 8px; border-radius: 50%; background: #10b981; display: inline-block;"></span>
+          <span id="adminUserEmailLabel">Admin</span>
+        </div>
 
         <!-- Logout Button -->
         <button type="button" class="logout-btn" id="logoutBtn" title="Sign out of staff portal">
@@ -474,6 +484,21 @@
               </div>
             </div>
             <p style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;">Enter your PayU API credentials from your PayU Dashboard. Supports all Credit/Debit Cards, NetBanking, Wallets, and UPI.</p>
+          </div>
+
+          <div class="settings-section">
+            <h3 class="settings-sec-title">⚡ Supabase Cloud Database &amp; Auth</h3>
+            <div class="form-row">
+              <div class="form-group flex-2">
+                <label for="settingSupabaseUrl" class="form-label">Supabase Project URL</label>
+                <input type="url" id="settingSupabaseUrl" class="form-control" placeholder="https://zkvlkxmyeyfyjmjulqj.supabase.co">
+              </div>
+              <div class="form-group flex-2">
+                <label for="settingSupabaseAnonKey" class="form-label">Supabase Anon Public Key (starts with eyJ...)</label>
+                <input type="password" id="settingSupabaseAnonKey" class="form-control" placeholder="Paste your anon public key from Supabase Settings -> API">
+              </div>
+            </div>
+            <p style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;">Enables cloud authentication for staff accounts created in Supabase Auth (e.g. nk399876@gmail.com).</p>
           </div>
 
           <div class="settings-section">
