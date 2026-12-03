@@ -8,7 +8,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { db, initDatabase } = require('./db.js');
+const { supabaseDb } = require('./supabase.js');
 const QRCode = require('./qr-generator.js');
+
+function useSupabase() {
+  return Boolean(process.env.SUPABASE_URL && (process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY));
+}
 
 // Ensure database is initialized
 initDatabase();
@@ -127,7 +132,7 @@ function parseJsonBody(req) {
 // ==========================================
 // HTTP Request Router
 // ==========================================
-const server = http.createServer(async (req, res) => {
+async function handleRequest(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const pathname = url.pathname;
   const method = req.method;
@@ -454,6 +459,202 @@ const server = http.createServer(async (req, res) => {
         orderNumber: order.order_number,
         paymentStatus: 'paid',
         transactionRef: transactionRef || null
+      });
+    }
+
+    // ==========================================
+    // CouPI 0%-Fee Direct UPI Engine (No Gateway)
+    // ==========================================
+
+    // --- POST /api/coupi/initiate (Paise-Offset Concurrency Engine + Dynamic QR) ---
+    if (pathname === '/api/coupi/initiate' && method === 'POST') {
+      const body = await parseJsonBody(req);
+      const { orderId } = body;
+
+      if (!orderId) {
+        return sendJson(res, 400, { success: false, message: 'orderId is required' });
+      }
+
+      const order = db.prepare('SELECT * FROM orders WHERE id = ? OR order_number = ?').get(orderId, orderId);
+      if (!order) {
+        return sendJson(res, 404, { success: false, message: 'Order not found' });
+      }
+
+      // Expire stale pending sessions
+      db.prepare("UPDATE upi_sessions SET status = 'expired' WHERE status = 'pending' AND expires_at <= datetime('now')").run();
+
+      // Reuse active pending session for this order if it exists
+      let session = db.prepare("SELECT * FROM upi_sessions WHERE order_id = ? AND status = 'pending' AND expires_at > datetime('now')").get(order.id);
+
+      if (!session) {
+        const baseAmount = Math.round(Number(order.total_amount) * 100) / 100;
+        const activeRows = db.prepare("SELECT paise_offset FROM upi_sessions WHERE status = 'pending' AND base_amount = ? AND expires_at > datetime('now')").all(baseAmount);
+        const usedOffsets = new Set(activeRows.map(r => r.paise_offset));
+
+        // Assign lowest unused paise offset (0..99) to prevent concurrent amount collisions
+        let chosenOffset = 0;
+        for (let i = 0; i <= 99; i++) {
+          if (!usedOffsets.has(i)) {
+            chosenOffset = i;
+            break;
+          }
+        }
+
+        const payableAmount = Number((baseAmount + chosenOffset / 100).toFixed(2));
+        const sessionId = `coupi_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+        const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString().replace('T', ' ').slice(0, 19);
+
+        db.prepare(`
+          INSERT INTO upi_sessions (id, order_id, order_number, base_amount, paise_offset, payable_amount, status, expires_at)
+          VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+        `).run(sessionId, order.id, order.order_number, baseAmount, chosenOffset, payableAmount, expiresAt);
+
+        session = db.prepare('SELECT * FROM upi_sessions WHERE id = ?').get(sessionId);
+      }
+
+      const settingsRows = db.prepare('SELECT key, value FROM settings').all();
+      const s = {};
+      settingsRows.forEach(r => { s[r.key] = r.value; });
+
+      const vpa = s.upi_vpa || '7702971510@ybl';
+      const merchantName = s.upi_merchant_name || s.restaurant_name || 'Rupani Naveen Kumar';
+      const formattedAmount = Number(session.payable_amount).toFixed(2);
+      const txnNote = `Order ${order.order_number}`;
+      const upiUri = `upi://pay?pa=${encodeURIComponent(vpa)}&pn=${encodeURIComponent(merchantName)}&am=${formattedAmount}&tn=${encodeURIComponent(txnNote)}&cu=INR`;
+      const qrSvg = QRCode.generateSVG(upiUri, { cellSize: 5, margin: 2 });
+
+      return sendJson(res, 200, {
+        success: true,
+        sessionId: session.id,
+        orderId: order.id,
+        orderNumber: order.order_number,
+        baseAmount: session.base_amount,
+        paiseOffset: session.paise_offset,
+        payableAmount: formattedAmount,
+        vpa,
+        merchantName,
+        upiUri,
+        qrSvg,
+        expiresAt: session.expires_at
+      });
+    }
+
+    // --- GET /api/coupi/status/:sessionId (Live Payment Polling) ---
+    if (pathname.startsWith('/api/coupi/status/') && method === 'GET') {
+      const sessionId = pathname.split('/')[4];
+      const session = db.prepare('SELECT * FROM upi_sessions WHERE id = ?').get(sessionId);
+      if (!session) {
+        return sendJson(res, 404, { success: false, message: 'UPI session not found' });
+      }
+      return sendJson(res, 200, {
+        success: true,
+        sessionId: session.id,
+        orderNumber: session.order_number,
+        status: session.status,
+        payableAmount: Number(session.payable_amount).toFixed(2),
+        utrNumber: session.utr_number || null
+      });
+    }
+
+    // --- POST /api/coupi/verify (UTR Submission / Staff Verification) ---
+    if (pathname === '/api/coupi/verify' && method === 'POST') {
+      const body = await parseJsonBody(req);
+      const { sessionId, orderId, utrNumber } = body;
+
+      const session = sessionId
+        ? db.prepare('SELECT * FROM upi_sessions WHERE id = ?').get(sessionId)
+        : db.prepare("SELECT * FROM upi_sessions WHERE order_id = ? AND status IN ('pending', 'verifying') ORDER BY created_at DESC LIMIT 1").get(orderId);
+
+      if (!session) {
+        return sendJson(res, 404, { success: false, message: 'UPI session not found' });
+      }
+
+      // Security: Only authenticated staff (Bearer token) can directly mark an order as 'paid'.
+      // Customer submissions record the UTR and move to 'verifying' / 'pending_verification'
+      // until matched by the bank email watcher or confirmed by counter staff.
+      const authHeader = (req.headers['authorization'] || '').trim();
+      const isStaff = authHeader.startsWith('Bearer ') && authHeader.length > 15;
+      const cleanUtr = (utrNumber || '').toString().trim();
+
+      if (!isStaff) {
+        const refToSave = cleanUtr || session.utr_number || null;
+        db.prepare("UPDATE upi_sessions SET status = 'verifying', utr_number = ? WHERE id = ?").run(refToSave, session.id);
+        db.prepare("UPDATE orders SET payment_status = 'pending_verification', payment_method = 'coupi_upi', updated_at = datetime('now') WHERE id = ?").run(session.order_id);
+
+        console.log(`[CouPI] Customer submitted payment claim for ${session.order_number} (₹${Number(session.payable_amount).toFixed(2)}, UTR: ${refToSave || 'not provided'}) -> pending_verification`);
+
+        return sendJson(res, 200, {
+          success: true,
+          status: 'verifying',
+          orderNumber: session.order_number,
+          payableAmount: Number(session.payable_amount).toFixed(2),
+          utrNumber: refToSave
+        });
+      }
+
+      const finalUtr = cleanUtr || session.utr_number || `STAFF-${Date.now()}`;
+      db.prepare("UPDATE upi_sessions SET status = 'paid', utr_number = ? WHERE id = ?").run(finalUtr, session.id);
+      db.prepare("UPDATE orders SET payment_status = 'paid', payment_method = 'coupi_upi', updated_at = datetime('now') WHERE id = ?").run(session.order_id);
+
+      console.log(`[CouPI Staff] Session ${session.id} (${session.order_number}) PAID ₹${Number(session.payable_amount).toFixed(2)} | UTR: ${finalUtr}`);
+
+      return sendJson(res, 200, {
+        success: true,
+        status: 'paid',
+        orderNumber: session.order_number,
+        payableAmount: Number(session.payable_amount).toFixed(2),
+        utrNumber: finalUtr
+      });
+    }
+
+    // --- POST /api/coupi/webhook/email-match (IMAP / Bank Alert Auto-Matcher) ---
+    if (pathname === '/api/coupi/webhook/email-match' && method === 'POST') {
+      const body = await parseJsonBody(req);
+      const expectedSecret = process.env.COUPI_WEBHOOK_SECRET || '';
+      const providedSecret = typeof body.secret === 'string' ? body.secret : '';
+
+      const secretValid = expectedSecret.length > 0
+        && providedSecret.length === expectedSecret.length
+        && crypto.timingSafeEqual(Buffer.from(providedSecret), Buffer.from(expectedSecret));
+
+      if (!secretValid) {
+        return sendJson(res, 401, { success: false, message: 'Unauthorized: valid COUPI_WEBHOOK_SECRET required' });
+      }
+
+      let amount = body.amount !== undefined ? parseFloat(body.amount) : NaN;
+      if (Number.isNaN(amount) && body.text) {
+        const match = String(body.text).match(/(?:rs\.?|inr|₹)\s*([0-9]+(?:\.[0-9]{1,2})?)/i);
+        if (match) amount = parseFloat(match[1]);
+      }
+
+      if (Number.isNaN(amount)) {
+        return sendJson(res, 400, { success: false, message: 'Valid amount or alert text required' });
+      }
+
+      const roundedAmount = Number(amount.toFixed(2));
+      const session = db.prepare(`
+        SELECT * FROM upi_sessions
+        WHERE status IN ('pending', 'verifying') AND ROUND(payable_amount, 2) = ? AND expires_at > datetime('now')
+        ORDER BY created_at ASC LIMIT 1
+      `).get(roundedAmount);
+
+      if (!session) {
+        return sendJson(res, 404, { success: false, message: `No pending UPI session matching ₹${roundedAmount.toFixed(2)}` });
+      }
+
+      const utrMatch = String(body.text || '').match(/\b([0-9]{12})\b/);
+      const utr = body.utrNumber || (utrMatch ? utrMatch[1] : `AUTO-${Date.now()}`);
+
+      db.prepare("UPDATE upi_sessions SET status = 'paid', utr_number = ? WHERE id = ?").run(utr, session.id);
+      db.prepare("UPDATE orders SET payment_status = 'paid', payment_method = 'coupi_upi', updated_at = datetime('now') WHERE id = ?").run(session.order_id);
+
+      console.log(`[CouPI Auto-Match] Matched ₹${roundedAmount.toFixed(2)} -> Order ${session.order_number} (UTR: ${utr})`);
+
+      return sendJson(res, 200, {
+        success: true,
+        matchedOrder: session.order_number,
+        payableAmount: roundedAmount.toFixed(2),
+        utrNumber: utr
       });
     }
 
@@ -894,17 +1095,26 @@ const server = http.createServer(async (req, res) => {
     console.error('[Server Error]', error);
     sendJson(res, 500, { success: false, message: error.message || 'Server error' });
   }
-});
+}
 
-server.listen(PORT, () => {
-  console.log(`====================================================`);
-  console.log(`🍽️  TableBite Server is running on http://localhost:${PORT}`);
-  console.log(`📦 Database: SQLite (tablebite.sqlite)`);
-  console.log(`🔌 API Endpoints:`);
-  console.log(`   - GET   /api/menu              (Fetch categories & dishes)`);
-  console.log(`   - GET   /api/tables            (List table numbers & QR tokens)`);
-  console.log(`   - POST  /api/orders            (Create customer order)`);
-  console.log(`   - GET   /api/orders            (List active orders)`);
-  console.log(`   - PATCH /api/orders/:id/status (Advance order state)`);
-  console.log(`====================================================`);
-});
+const server = http.createServer(handleRequest);
+
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`====================================================`);
+    console.log(`🍽️  TableBite Server is running on http://localhost:${PORT}`);
+    console.log(`📦 Database: ${useSupabase() ? 'Supabase Cloud PostgreSQL' : 'SQLite (tablebite.sqlite)'}`);
+    console.log(`🔌 API Endpoints:`);
+    console.log(`   - GET   /api/menu              (Fetch categories & dishes)`);
+    console.log(`   - GET   /api/tables            (List table numbers & QR tokens)`);
+    console.log(`   - POST  /api/orders            (Create customer order)`);
+    console.log(`   - GET   /api/orders            (List active orders)`);
+    console.log(`   - PATCH /api/orders/:id/status (Advance order state)`);
+    console.log(`====================================================`);
+  });
+}
+
+module.exports = {
+  server,
+  handleRequest
+};

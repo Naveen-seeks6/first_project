@@ -1,0 +1,182 @@
+========================================================================
+TABLEBITE / COFFEE PALACE - DEVELOPMENT STATUS & ARCHITECTURE
+========================================================================
+Last Updated: December 2, 2026
+Project Directory: /Users/naveenkumar/first_project/tablebite
+
+TableBite (configured for ARM Coffee Place / Coffee Palace) is a
+zero-dependency, full-stack contactless QR dine-in ordering, Kitchen
+Display System (KDS), and payment web application.
+
+
+------------------------------------------------------------------------
+1. DEVELOPMENT PROGRESS
+------------------------------------------------------------------------
+
+[COMPLETED FEATURES - WORKING LOCALLY]
+
+1. Diner QR Ordering Frontend
+   Files: index.html, app.js, styles.css, manifest.json
+   - Mobile-first menu interface with 6 categories and 83 products
+     seeded in SQLite.
+   - Real-time search, dietary filters (Veg / Non-Veg), and horizontal
+     category navigation.
+   - Portion & add-on customization drawer with special instructions.
+   - Persistent cart drawer with automatic 5% GST calculation.
+   - Table binding via QR URL (/?table=4 or /table/4) and live order
+     status tracker with confetti confirmation.
+
+2. Admin & Kitchen Display System (KDS)
+   Files: admin.html, admin.js, admin.css
+   - Live KDS Kanban Board: Real-time order pipeline
+     (new -> in_kitchen -> ready -> served) with audio chime alerts.
+   - Menu Management CMS: Add, edit, delete dishes, and toggle
+     out-of-stock (86) availability.
+   - Sales Analytics: Today's revenue, total orders, average order
+     value (AOV), occupied tables, and top-selling dishes.
+   - Tables & QR Standees: Pure JavaScript SVG QR generator
+     (qr-generator.js) with single & batch A4/Letter standee printing.
+   - Shop Settings: UI to manage restaurant identity, tax %, guest
+     Wi-Fi, UPI VPA, custom standee QR image, PayU credentials, and
+     Supabase configuration.
+
+3. Payment Integrations
+   Files: server.js, merchant_qr.png, merchant_qr.jpg
+   - Direct UPI QR: Configured for 7702971510@ybl (Rupani Naveen Kumar)
+     with dynamic UPI intent links and custom PhonePe standee QR.
+   - PayU India Payment Gateway: Hosted Web Checkout
+     (POST /api/payu/initiate) and callback verification
+     (POST/GET /api/payu/callback) using SHA-512 request and reverse
+     response hash verification (currently in test mode).
+
+4. Staff Authentication
+   Files: server.js, admin.html, admin.js
+   - Supabase Auth: POST /api/auth/login verifies staff email & password
+     against Supabase GoTrue (/auth/v1/token?grant_type=password).
+   - Kitchen Tablet PIN: Quick 1234 PIN fallback for kitchen tablets.
+
+5. Cloud & Deployment Preparation
+   Files: vercel.json, api/index.js, supabase-schema.sql, supabase.js,
+          sync-to-supabase.js
+   - Vercel serverless function wrapper (api/index.js) and URL rewrites
+     (vercel.json).
+   - Full PostgreSQL schema, Row Level Security (RLS) policies, and
+     seed data (supabase-schema.sql).
+   - Supabase PostgREST data adapter (supabase.js).
+
+
+[REMAINING BEFORE FULL CLOUD PRODUCTION (VERCEL + SUPABASE)]
+
+- Switch API Routes to Supabase:
+  POST /api/auth/login already uses Supabase Auth, while menu, order,
+  table, and settings routes in server.js still query local SQLite
+  (db.prepare(...)). Because Vercel serverless functions do not persist
+  local SQLite files, those routes need to route through supabaseDb
+  (supabase.js) when useSupabase() is active.
+- Run Supabase Schema & Update .env:
+  Execute supabase-schema.sql in the Supabase SQL Editor and set the
+  active SUPABASE_URL and SUPABASE_ANON_KEY in .env and Vercel
+  Environment Variables.
+- Production PayU Cutover:
+  Switch PAYU_MODE from test to live and set production merchant key
+  and salt.
+
+
+------------------------------------------------------------------------
+2. TECHNOLOGIES USED
+------------------------------------------------------------------------
+
+- Frontend:
+  HTML5, CSS3, Vanilla JavaScript (ES6+), PWA manifest.json
+
+- QR Codes:
+  Custom Pure JS SVG Generator (qr-generator.js) - zero external APIs
+
+- Backend:
+  Node.js (>= 22) Native HTTP (node:http, node:fs, node:path,
+  node:crypto, native fetch) - zero external npm dependencies
+
+- Local Database:
+  SQLite (node:sqlite / DatabaseSync) in tablebite.sqlite with WAL mode
+  and foreign keys
+
+- Cloud Database & Auth:
+  Supabase (PostgreSQL, PostgREST, GoTrue Auth) with RLS policies
+
+- Payments:
+  Direct UPI QR (7702971510@ybl) + PayU India Hosted Checkout
+
+- Security:
+  In-memory API rate limiter (120 req/min/IP), static path traversal
+  check, SHA-512 PayU hash verification, Supabase RLS policies
+
+- Deployment Target:
+  Vercel Serverless (vercel.json + api/index.js)
+
+
+------------------------------------------------------------------------
+3. PROJECT FILE STRUCTURE
+------------------------------------------------------------------------
+
+tablebite/
+|-- api/
+|   |-- index.js             Vercel serverless function entrypoint
+|-- index.html               Diner-facing mobile QR menu UI
+|-- styles.css               Diner UI styling & responsive bottom sheets
+|-- app.js                   Diner client controller
+|-- menu-data.js             Static fallback menu catalog
+|-- admin.html               Staff Admin & KDS portal UI
+|-- admin.css                Dark-mode Admin/KDS styling
+|-- admin.js                 Staff portal controller
+|-- qr-generator.js          Pure JS QR Code Model 2 SVG generator
+|-- server.js                Node.js HTTP server & REST API router
+|-- db.js                    SQLite connection & schema initialization
+|-- seed.js                  Local SQLite database seeder
+|-- supabase.js              Supabase PostgREST client adapter
+|-- supabase-schema.sql      PostgreSQL schema, RLS & full seed SQL
+|-- sync-to-supabase.js      CLI script to push SQLite data to Supabase
+|-- vercel.json              Vercel rewrites (/api/*, /admin, /table/:n)
+|-- manifest.json            PWA manifest
+|-- merchant_qr.png / .jpg   Cropped PhonePe merchant QR standee images
+|-- tablebite.sqlite         Local SQLite database file
+|-- PROJECT_STATUS.md        Markdown project status documentation
+|-- PROJECT_STATUS.txt       Plain-text project status documentation
+|-- .env                     Local environment variables
+
+
+------------------------------------------------------------------------
+4. API ENDPOINTS (server.js)
+------------------------------------------------------------------------
+
+GET      /api/menu                        Fetch all categories and dishes
+POST     /api/menu                        Create a new dish
+PUT      /api/menu/:id                    Update an existing dish
+DELETE   /api/menu/:id                    Delete a dish
+PATCH    /api/products/:id/toggle-stock   Toggle in-stock / sold-out
+GET      /api/tables                      List dining tables & QR tokens
+GET      /api/tables/:tableNumber         Get single table details
+GET      /api/tables/:tableNumber/qr      Generate SVG QR code for table
+POST     /api/orders                      Create a new dine-in order
+GET      /api/orders                      List all orders with items
+GET      /api/orders/:id                  Get single order details
+PATCH    /api/orders/:id/status           Advance KDS order status
+POST     /api/orders/:id/pay              Confirm UPI/Cash payment
+POST     /api/payu/initiate               Generate PayU SHA-512 payload
+POST/GET /api/payu/callback               Verify PayU response & redirect
+GET      /api/settings                    Fetch restaurant settings
+PUT/POST /api/settings                    Update restaurant settings
+POST     /api/auth/login                  Supabase Auth or PIN login
+GET      /api/admin/analytics             Revenue, orders, AOV & top items
+
+
+------------------------------------------------------------------------
+5. QUICK START (LOCAL DEVELOPMENT)
+------------------------------------------------------------------------
+
+  cd /Users/naveenkumar/first_project/tablebite
+  node seed.js     # Optional: initialize/reset local SQLite data
+  node server.js   # Starts server on http://localhost:3000
+
+- Diner Menu:         http://localhost:3000/?table=4
+- Admin & KDS Portal: http://localhost:3000/admin
+========================================================================

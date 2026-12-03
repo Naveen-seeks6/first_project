@@ -978,19 +978,65 @@ document.addEventListener('DOMContentLoaded', () => {
             confirmOrderBtnText.textContent = `Pay • ₹${grandTotal}`;
           }
         } else if (selectedMethod === 'upi_qr' || selectedMethod === 'upi_intent') {
-          if (upiAmountValue) upiAmountValue.textContent = `₹${grandTotal}`;
+          let activePayableAmount = Number(grandTotal).toFixed(2);
+          let activeUpiUri = genericUpiUri;
+          let activeQrSvg = '';
+          let activeSessionId = null;
+
+          try {
+            const coupiRes = await fetch('/api/coupi/initiate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ orderId })
+            });
+            if (coupiRes.ok) {
+              const coupiData = await coupiRes.json();
+              if (coupiData.success) {
+                activeSessionId = coupiData.sessionId;
+                activePayableAmount = coupiData.payableAmount;
+                activeUpiUri = coupiData.upiUri;
+                activeQrSvg = coupiData.qrSvg;
+                currentUpiOrder.sessionId = activeSessionId;
+                currentUpiOrder.payableAmount = activePayableAmount;
+
+                // Update 1-tap UPI app links with exact paise-offset amount
+                const queryPart = activeUpiUri.split('?')[1] || baseUpiParams;
+                if (payWithPhonePeBtn) payWithPhonePeBtn.href = `phonepe://pay?${queryPart}`;
+                if (payWithGPayBtn) payWithGPayBtn.href = `gpay://upi/pay?${queryPart}`;
+                if (payWithPaytmBtn) payWithPaytmBtn.href = `paytmmp://pay?${queryPart}`;
+                if (payWithOtherUpiBtn) payWithOtherUpiBtn.href = activeUpiUri;
+
+                const offsetNoteEl = document.getElementById('coupiOffsetNote');
+                if (offsetNoteEl) {
+                  if (coupiData.paiseOffset > 0) {
+                    offsetNoteEl.textContent = `Includes ₹0.${String(coupiData.paiseOffset).padStart(2, '0')} unique verification offset`;
+                    offsetNoteEl.style.display = 'block';
+                  } else {
+                    offsetNoteEl.style.display = 'none';
+                  }
+                }
+              }
+            }
+          } catch (coupiErr) {
+            console.warn('[CouPI] Fallback to static UPI URI:', coupiErr);
+          }
+
+          if (upiAmountValue) upiAmountValue.textContent = `₹${activePayableAmount}`;
+          const utrInput = document.getElementById('coupiUtrInput');
+          if (utrInput) utrInput.value = '';
 
           if (upiQrContainer) {
-            if (customMerchantQrImage) {
-              // Display Merchant's uploaded Standee QR Image
+            if (activeQrSvg) {
+              upiQrContainer.innerHTML = activeQrSvg;
+            } else if (customMerchantQrImage) {
               upiQrContainer.innerHTML = `<img src="${customMerchantQrImage}" alt="Merchant UPI QR" style="max-width:100%; max-height:100%; object-fit:contain; border-radius:8px;">`;
             } else if (typeof QRCode !== 'undefined' && QRCode.generateSVG) {
-              // Generate dynamic SVG QR code
-              upiQrContainer.innerHTML = QRCode.generateSVG(genericUpiUri, { cellSize: 5, margin: 2 });
+              upiQrContainer.innerHTML = QRCode.generateSVG(activeUpiUri, { cellSize: 5, margin: 2 });
             }
           }
 
           startUpiTimer(300); // 5-minute countdown
+          if (activeSessionId) startCoupiStatusPolling(activeSessionId);
           if (upiModalBackdrop) upiModalBackdrop.classList.remove('hidden');
         } else {
           // Cash at counter - direct launch to tracker
@@ -1013,7 +1059,33 @@ document.addEventListener('DOMContentLoaded', () => {
   const confirmUpiPaidBtn = document.getElementById('confirmUpiPaidBtn');
 
   let upiCountdownTimer = null;
+  let coupiPollTimer = null;
   let currentUpiOrder = null;
+
+  function stopCoupiPolling() {
+    if (coupiPollTimer) {
+      clearInterval(coupiPollTimer);
+      coupiPollTimer = null;
+    }
+  }
+
+  function startCoupiStatusPolling(sessionId) {
+    stopCoupiPolling();
+    coupiPollTimer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/coupi/status/${encodeURIComponent(sessionId)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.status === 'paid' && currentUpiOrder) {
+          stopCoupiPolling();
+          if (upiCountdownTimer) clearInterval(upiCountdownTimer);
+          if (upiModalBackdrop) upiModalBackdrop.classList.add('hidden');
+          showToast(`✓ Payment of ₹${data.payableAmount} verified automatically!`);
+          launchOrderTracker(currentUpiOrder.customerName, currentUpiOrder.paymentMethod, currentUpiOrder.orderNumber, currentUpiOrder.id);
+        }
+      } catch (_) {}
+    }, 3000);
+  }
 
   function startUpiTimer(durationSeconds) {
     if (upiCountdownTimer) clearInterval(upiCountdownTimer);
@@ -1036,6 +1108,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (closeUpiModalBtn) {
     closeUpiModalBtn.addEventListener('click', () => {
       if (upiCountdownTimer) clearInterval(upiCountdownTimer);
+      stopCoupiPolling();
       upiModalBackdrop.classList.add('hidden');
     });
   }
@@ -1059,17 +1132,38 @@ document.addEventListener('DOMContentLoaded', () => {
     confirmUpiPaidBtn.addEventListener('click', async () => {
       if (!currentUpiOrder) return;
       confirmUpiPaidBtn.disabled = true;
-      confirmUpiPaidBtn.textContent = 'Updating Order...';
+      confirmUpiPaidBtn.textContent = 'Verifying Payment...';
+      stopCoupiPolling();
 
+      const utrInput = document.getElementById('coupiUtrInput');
+      const utrVal = utrInput ? utrInput.value.trim() : '';
+
+      let paymentVerified = false;
       try {
-        await fetch(`/api/orders/${currentUpiOrder.id}/pay`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            paymentMethod: currentUpiOrder.paymentMethod,
-            transactionRef: `UPI-TXN-${Date.now()}`
-          })
-        });
+        if (currentUpiOrder.sessionId) {
+          const vRes = await fetch('/api/coupi/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sessionId: currentUpiOrder.sessionId,
+              orderId: currentUpiOrder.id,
+              utrNumber: utrVal || undefined
+            })
+          });
+          if (vRes.ok) {
+            const vData = await vRes.json();
+            paymentVerified = vData.status === 'paid';
+          }
+        } else {
+          await fetch(`/api/orders/${currentUpiOrder.id}/pay`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              paymentMethod: currentUpiOrder.paymentMethod,
+              transactionRef: utrVal || `UPI-TXN-${Date.now()}`
+            })
+          });
+        }
       } catch (e) {
         console.warn('Payment recording fallback');
       }
@@ -1079,8 +1173,9 @@ document.addEventListener('DOMContentLoaded', () => {
         confirmUpiPaidBtn.textContent = '✓ I Have Paid • View Order Status';
         if (upiCountdownTimer) clearInterval(upiCountdownTimer);
         if (upiModalBackdrop) upiModalBackdrop.classList.add('hidden');
-        launchOrderTracker(currentUpiOrder.customerName, currentUpiOrder.paymentMethod, currentUpiOrder.orderNumber, currentUpiOrder.id);
-      }, 900);
+        const methodTag = paymentVerified ? 'upi_verified' : 'upi_verifying';
+        launchOrderTracker(currentUpiOrder.customerName, methodTag, currentUpiOrder.orderNumber, currentUpiOrder.id);
+      }, 600);
     });
   }
 
@@ -1113,7 +1208,9 @@ document.addEventListener('DOMContentLoaded', () => {
       ? `<span style="color:#f59e0b; font-weight:700;">⏳ Pay ₹${grandTotal} at Cash Counter</span>`
       : paymentMethod === 'payu'
       ? `<span style="color:#10b981; font-weight:700;">✓ Paid via PayU Gateway (Verified)</span>`
-      : `<span style="color:#10b981; font-weight:700;">✓ Paid via UPI (Instant Verified)</span>`;
+      : paymentMethod === 'upi_verifying'
+      ? `<span style="color:#f59e0b; font-weight:700;">⏳ UPI Payment Submitted • Awaiting Verification</span>`
+      : `<span style="color:#10b981; font-weight:700;">✓ Paid via UPI (Verified)</span>`;
 
     trackerItemsCard.innerHTML = `
       <div style="display: flex; justify-content: space-between; margin-bottom: 0.35rem;">

@@ -3,21 +3,25 @@
  * Provides high-speed REST and Realtime data operations directly to Supabase.
  */
 
-const SUPABASE_URL = process.env.SUPABASE_URL || '';
-const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || '';
+function getCredentials() {
+  const url = process.env.SUPABASE_URL || 'https://zkvlkxmyeyfyjmjulqj.supabase.co';
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || '';
+  return { url, key };
+}
 
 /**
  * Native REST fetch helper for Supabase PostgREST endpoints
  */
 async function supabaseFetch(path, options = {}) {
-  if (!SUPABASE_URL || !SUPABASE_KEY) {
+  const { url: baseUrl, key } = getCredentials();
+  if (!baseUrl || !key) {
     throw new Error('[Supabase] Missing SUPABASE_URL or SUPABASE_ANON_KEY/SERVICE_ROLE_KEY environment variables.');
   }
 
-  const url = `${SUPABASE_URL.replace(/\/$/, '')}/rest/v1${path}`;
+  const url = `${baseUrl.replace(/\/$/, '')}/rest/v1${path}`;
   const headers = {
-    'apikey': SUPABASE_KEY,
-    'Authorization': `Bearer ${SUPABASE_KEY}`,
+    'apikey': key,
+    'Authorization': `Bearer ${key}`,
     'Content-Type': 'application/json',
     'Prefer': options.prefer || 'return=representation',
     ...(options.headers || {})

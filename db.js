@@ -4,20 +4,25 @@
  * high-performance relational storage for products, tables, and orders.
  */
 
-const { DatabaseSync } = require('node:sqlite');
 const path = require('node:path');
 
-const DB_PATH = path.join(__dirname, 'tablebite.sqlite');
-const db = new DatabaseSync(DB_PATH);
-
-// Enable foreign key constraints and WAL mode for high concurrency
-db.exec('PRAGMA foreign_keys = ON;');
-db.exec('PRAGMA journal_mode = WAL;');
+let db = null;
+try {
+  const { DatabaseSync } = require('node:sqlite');
+  const DB_PATH = path.join(__dirname, 'tablebite.sqlite');
+  db = new DatabaseSync(DB_PATH);
+  // Enable foreign key constraints and WAL mode for high concurrency
+  db.exec('PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA journal_mode = WAL;');
+} catch (err) {
+  console.warn('[Database] Local SQLite engine not active (Vercel/Cloud mode). Will use Supabase.');
+}
 
 /**
  * Initialize all database tables and indexes
  */
 function initDatabase() {
+  if (!db) return;
   // 1. Categories Table
   db.exec(`
     CREATE TABLE IF NOT EXISTS categories (
@@ -103,6 +108,22 @@ function initDatabase() {
     );
   `);
 
+  // 7. CouPI Direct UPI Sessions (Paise-Offset Concurrency Engine)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS upi_sessions (
+      id TEXT PRIMARY KEY,
+      order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+      order_number TEXT NOT NULL,
+      base_amount REAL NOT NULL,
+      paise_offset INTEGER NOT NULL DEFAULT 0,
+      payable_amount REAL NOT NULL,
+      utr_number TEXT,
+      status TEXT DEFAULT 'pending',
+      expires_at TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+  `);
+
   // Indexes for fast lookup
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_products_category ON products(category_id, is_available);
@@ -111,6 +132,7 @@ function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_orders_table ON orders(table_number);
     CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id);
+    CREATE INDEX IF NOT EXISTS idx_upi_sessions_status ON upi_sessions(status, payable_amount);
   `);
 
   // Seed default settings if not populated

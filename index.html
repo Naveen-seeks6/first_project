@@ -313,21 +313,8 @@
                   </svg>
                 </div>
                 <div>
-                  <strong>Dynamic UPI QR</strong>
-                  <p>Display QR code on screen to scan &amp; pay</p>
-                </div>
-              </div>
-            </label>
-
-            <label class="payment-card">
-              <input type="radio" name="paymentMethod" value="payu">
-              <div class="payment-card-content">
-                <div class="payment-icon" style="color: #059669; font-size: 1.15rem; font-weight: 800;">
-                  💳
-                </div>
-                <div>
-                  <strong>Pay Online via PayU (Cards, NetBanking, UPI)</strong>
-                  <p>All Credit/Debit Cards, 50+ Banks, Wallets &amp; UPI</p>
+                  <strong>Direct UPI QR (0% Fee)</strong>
+                  <p>Dynamic QR &amp; 1-tap UPI apps &bull; No gateway fee</p>
                 </div>
               </div>
             </label>
@@ -375,9 +362,12 @@
       </div>
 
       <div class="drawer-body upi-modal-body">
-        <div class="upi-amount-pill">
-          <span class="upi-amount-label">Amount Payable:</span>
-          <span class="upi-amount-value" id="upiAmountValue">₹0</span>
+        <div class="upi-amount-pill" style="flex-direction: column; gap: 2px; align-items: center;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="upi-amount-label">Amount Payable:</span>
+            <span class="upi-amount-value" id="upiAmountValue">₹0</span>
+          </div>
+          <span id="coupiOffsetNote" style="font-size: 0.72rem; color: #059669; font-weight: 600; display: none;"></span>
         </div>
 
         <div class="upi-qr-box">
@@ -416,6 +406,9 @@
         </div>
 
         <div class="upi-intent-action-wrap" style="margin-top: 0.5rem;">
+          <input type="text" id="coupiUtrInput" class="form-control" maxlength="12" inputmode="numeric"
+            placeholder="Optional: 12-digit UPI UTR / Ref No."
+            style="width: 100%; margin-bottom: 0.5rem; padding: 0.6rem 0.75rem; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 0.85rem; text-align: center;">
           <button type="button" class="upi-confirm-btn" id="confirmUpiPaidBtn">
             <span>✓ I Have Paid &bull; View Order Status</span>
           </button>
